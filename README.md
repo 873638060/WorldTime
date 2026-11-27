@@ -1,3 +1,5 @@
+<img src="./WorldTime.png" alt="WorldTime 图标" width="96" height="96">
+
 # WorldTime
 
 常驻 Windows 任务栏的轻量世界时钟。任务栏显示墨西哥城和洛杉矶时间，点击可查看更多城市及相对本机的时差。
