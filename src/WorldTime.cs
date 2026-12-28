@@ -5,11 +5,9 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
-using System.Threading.Tasks;
 using Microsoft.Win32;
-[assembly: System.Reflection.AssemblyVersion("0.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.8.0.5")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.8.0-rc1")]
 partial class Clock : Form
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
@@ -61,9 +59,9 @@ partial class Clock : Form
         }
     }
     bool date = false, week = false, twelve = false, snap = true; ToolStripMenuItem h12, h24; TimeZoneInfo[] zones;
-    NotifyIcon tray; Form panel; Timer tick = new Timer(); DateTime nextSync = DateTime.MinValue;
-    double offset; DateTime lastSync = DateTime.MinValue; bool syncing; int shift = 0; bool dragging; Point origin; int startShift;
-    string cfg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WorldTime", "settings.txt");
+    NotifyIcon tray; Form panel; Timer tick = new Timer();
+    int shift = 0; bool dragging; Point origin; int startShift, priorShift;
+    readonly string cfg = Path.Combine(RustCore.Profile, "settings.txt");
     protected override bool ShowWithoutActivation
     {
         get
@@ -89,7 +87,7 @@ partial class Clock : Form
         }
         LoadCities();
         AutoScaleMode = AutoScaleMode.None;
-        Text = "WorldTime";
+        Text = testing ? "WorldTime Test" : "WorldTime";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
@@ -151,17 +149,7 @@ partial class Clock : Form
         h12.Checked = twelve;
         h24.Checked = !twelve;
         sn.Checked = snap;
-        var auto = new ToolStripMenuItem("开机自启动") { CheckOnClick = true, Tag = "\uE7E8" };
-        try
-        {
-            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-                auto.Checked = key != null && String.Equals(
-                    Convert.ToString(key.GetValue("WorldTime")).Trim().Trim('"'),
-                    Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
-        }
-        catch (System.Security.SecurityException) { }
-        catch (UnauthorizedAccessException) { }
-        auto.Click += (o, e) => { try { using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) { if (auto.Checked) key.SetValue("WorldTime", "\"" + Application.ExecutablePath + "\""); else key.DeleteValue("WorldTime", false); } } catch (Exception ex) { MessageBox.Show(ex.Message); auto.Checked = !auto.Checked; } };
+        var auto = new ToolStripMenuItem("开机自启动（开发版禁用）") { Enabled = false, Tag = "\uE7E8" };
         var syncItem = new ToolStripMenuItem("立即校时", null, (o, e) => Sync()) { Tag = "\uE895" };
         menu.Items.AddRange(new ToolStripItem[] { open, new ToolStripSeparator(), content, format, position, new ToolStripMenuItem("管理城市", null, (o, e) => Manage()), new ToolStripSeparator(), auto, syncItem, new ToolStripMenuItem("在 time.is 核对", null, (o, e) => Process.Start("https://time.is/")) { Tag = "\uE774" }, new ToolStripSeparator(), new ToolStripMenuItem("退出", null, (o, e) => Close()) { Tag = "\uE8BB" } });
         AddDisplays(position);
@@ -170,16 +158,51 @@ partial class Clock : Form
             menuScale = g.DpiX / 96f;
         Fluent.StyleMenu(menu, menuScale);
         bool menuDark = Fluent.Dark;
-        menu.Opening += (o, e) => { syncItem.Enabled = !syncing; if (menuDark != Fluent.Dark || menuScale != uiDpi / 96f) { menuScale = uiDpi / 96f; menuDark = Fluent.Dark; Fluent.StyleMenu(menu, menuScale); } };
+        menu.Opening += (o, e) => { syncItem.Enabled = !syncState.Busy; if (menuDark != Fluent.Dark || menuScale != uiDpi / 96f) { menuScale = uiDpi / 96f; menuDark = Fluent.Dark; Fluent.StyleMenu(menu, menuScale); } };
         ContextMenuStrip = menu;
-        tray = new NotifyIcon { Icon = Icon, Text = "WorldTime 世界时钟", Visible = true, ContextMenuStrip = menu };
+        tray = new NotifyIcon { Icon = Icon, Text = "WorldTime 0.8.0-rc1 开发版", Visible = !testing, ContextMenuStrip = menu };
         tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenPanel(); };
-        MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { origin = PointToScreen(e.Location); shift = Left - baseX; startShift = shift; dragging = true; Capture = true; } };
-        MouseMove += (s, e) => { if (dragging) { shift = startShift + PointToScreen(e.Location).X - origin.X; PositionClock(); } };
-        MouseUp += (s, e) => { if (dragging) { bool moved = Math.Abs(PointToScreen(e.Location).X - origin.X) >= 5; dragging = false; Capture = false; if (moved) { dropping=true; swap=shiftReleased || (ModifierKeys & Keys.Shift)!=0; ResetSnap(); PositionClock(); ClearMotion(); if (!joined) Save(); } else OpenPanel(); } };
-        MouseCaptureChanged += (s,e) => { if (dragging && !Capture) { dragging=false; ClearMotion(); PositionClock(); } };
+        MouseDown += (s, e) => {
+            if (e.Button != MouseButtons.Left) return;
+            origin = PointToScreen(e.Location);
+            priorShift = shift;
+            startShift = Left - baseX;
+            dragging = true;
+            Capture = true;
+        };
+        MouseMove += (s, e) => {
+            if (!dragging) return;
+            shift = startShift + PointToScreen(e.Location).X - origin.X;
+            PositionClock();
+        };
+        MouseUp += (s, e) => {
+            if (!dragging) return;
+            int delta = PointToScreen(e.Location).X - origin.X;
+            dragging = false;
+            Capture = false;
+            if (Math.Abs(delta) < 5) {
+                shift = priorShift;
+                PositionClock();
+                OpenPanel();
+                return;
+            }
+            shift = startShift + delta;
+            dropping = true;
+            swap = shiftReleased || (ModifierKeys & Keys.Shift) != 0;
+            ResetSnap();
+            PositionClock();
+            ClearMotion();
+            if (!joined) Save();
+        };
+        MouseCaptureChanged += (s,e) => {
+            if (!dragging || Capture) return;
+            dragging = false;
+            shift = priorShift;
+            ClearMotion();
+            PositionClock();
+        };
         tick.Interval = 1000;
-        tick.Tick += (s, e) => { PositionClock(); UpdatePanel(); if (!testing && DateTime.UtcNow >= nextSync) Sync(); };
+        tick.Tick += (s, e) => { PositionClock(); UpdatePanel(); if (!testing && DateTime.UtcNow >= syncState.Next) Sync(); };
         tick.Start();
         Shown += (s, e) => StartWindowWatch();
         SystemEvents.PowerModeChanged += PowerChanged;
@@ -233,16 +256,30 @@ partial class Clock : Form
         var view = panel as WorldClockFlyout;
         if (view == null || view.IsDisposed || view.Disposing)
             return;
-        view.UpdateClocks(Now(), twelve, syncing, lastSync);
+        view.UpdateClocks(Now(), twelve, syncState.Busy, syncState.Last);
     }
     [STAThread]
     static void Main(string[] args)
     {
-        testing = args.Any(a => a == "--test" || a == "--regression" || a == "--preview" || a == "--fluent-preview");
-        if (testing)
+        testing = args.Any(a => a == "--test" || a == "--regression" || a == "--preview" || a == "--fluent-preview" || a == "--core-test" || a == "--probe-ntp" || a == "--snap-test" || a == "--probe-taskbar");
+        RustCore.Strict = testing;
+        try
         {
-            EnableDpi();
-            RunChecks(args);
+            RustCore.EnsureReady();
+            if (testing)
+            {
+                EnableDpi();
+                RunChecks(args);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Environment.ExitCode = 1;
+            if (testing)
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-error.txt"), ex.ToString());
+            else
+                MessageBox.Show("无法载入开发版核心，请检查同目录下的 worldtime_core.dll。\n" + ex.Message, "WorldTime");
             return;
         }
         EnableDpi();
@@ -256,6 +293,3 @@ partial class Clock : Form
         }
     }
 }
-
-
-

@@ -1,0 +1,13 @@
+[package]
+name = "worldtime_core"
+version = "0.8.0-rc1"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

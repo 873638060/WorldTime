@@ -5,9 +5,6 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
-using System.Threading.Tasks;
 using Microsoft.Win32;
 partial class Clock
 {
@@ -31,7 +28,7 @@ partial class Clock
         if (PairMessage(m)) return;
         if (m.Msg==0x202) shiftReleased=(m.WParam.ToInt64() & 4)!=0;
         base.WndProc(ref m);
-        if (m.Msg == TaskbarCreated && tray != null && !IsDisposed)
+        if (m.Msg == TaskbarCreated && !testing && tray != null && !IsDisposed)
         {
             ResetSnap();
             tray.Visible = false;
@@ -42,7 +39,7 @@ partial class Clock
     string[][] cells; int[] columnX, columnWidth; int inset = 4, columnGap = 6, rowHeight = 18, topInset = 2; float uiDpi = 96; string lastLayer;
     string[] Cells(int i, DateTimeOffset instant)
     {
-        var t = TimeZoneInfo.ConvertTime(instant, zones[i]);
+        var t = RustCore.Project(instant, zones[i], instant.ToLocalTime());
         var result = new System.Collections.Generic.List<string> { names[i], t.ToString(twelve ? "hh:mm tt" : "HH:mm", System.Globalization.CultureInfo.GetCultureInfo("zh-CN")) };
         if (date)
             result.Add(t.ToString("MM-dd"));
@@ -185,23 +182,14 @@ partial class Clock
         EnumProc cb = (h, l) => { RECT r; if (h!=battery && !OwnWindow(h) && !ShellWindow(h) && IsWindowVisible(h) && GetWindowRect(h, out r)) { var b = Rectangle.FromLTRB(r.L, r.T, r.R, r.B); if (b.Width > 0 && b.Width < area.Width * 0.75 && b.Height <= area.Height + 8 && b.IntersectsWith(area)) { blocks.Add(b); } } return true; };
         EnumWindows(cb, IntPtr.Zero);
         EnumChildWindows(bar, cb, IntPtr.Zero);
-        try
+        var buttons = testing ? ReadButtons(bar, area) : (observedButtons == null ? null : observedButtons.FindAll(b => b.IntersectsWith(area)));
+        if (!joined)
         {
-            var root = System.Windows.Automation.AutomationElement.FromHandle(bar);
-            var items = root.FindAll(System.Windows.Automation.TreeScope.Descendants, new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Button));
-            foreach (System.Windows.Automation.AutomationElement a in items)
-            {
-                if (a.Current.ProcessId == Process.GetCurrentProcess().Id || a.Current.IsOffscreen)
-                    continue;
-                var r = a.Current.BoundingRectangle;
-                if (r.IsEmpty)
-                    continue;
-                var b = Rectangle.FromLTRB((int)r.Left, (int)r.Top, (int)r.Right, (int)r.Bottom);
-                if (b.Width > 0 && b.IntersectsWith(area))
-                    blocks.Add(b);
-            }
+            fixedBlocks = new System.Collections.Generic.List<Rectangle>(blocks);
+            shellButtons = buttons ?? new System.Collections.Generic.List<Rectangle>();
+
         }
-        catch { }
+        if (buttons != null) blocks.AddRange(buttons);
     }
     static int Fit(int desired, int width, Rectangle area, System.Collections.Generic.List<Rectangle> occupied)
     {
@@ -228,32 +216,37 @@ partial class Clock
     }
     // Resolve once per user gesture. Other widgets may reposition in response to us;
     // their new rectangles must never become a new automatic drag command.
-    sealed class SnapAnchor
+    sealed partial class SnapAnchor
     {
         internal bool Valid; internal int Offset, PreviousWidth;
         internal void Reset()
         {
             Valid = false;
+            cachedButtons = null;
         }
         internal int Resolve(int desired, int width, Rectangle area, System.Collections.Generic.List<Rectangle> obstacles)
         {
-            if (width > area.Width)
-                return int.MinValue;
-            if (!Valid)
+            int expected = int.MinValue, next = Offset;
+            if (RustCore.Strict && width <= area.Width && width > 0)
             {
-                int found = Fit(desired, width, area, obstacles);
-                if (found == int.MinValue)
-                    return found;
-                Offset = found - area.Left;
-                PreviousWidth = width;
-                Valid = true;
+                if (!Valid)
+                {
+                    expected = Fit(desired, width, area, obstacles);
+                    if (expected != int.MinValue) next = expected - area.Left;
+                }
+                else
+                {
+                    next += PreviousWidth - width;
+                    expected = Math.Max(area.Left, Math.Min(area.Right - width, area.Left + next));
+                }
             }
-            if (width != PreviousWidth)
-            {
-                Offset += PreviousWidth - width;
-                PreviousWidth = width;
-            }
-            return Math.Max(area.Left, Math.Min(area.Right - width, area.Left + Offset));
+            var result = RustCore.Snap(area, desired, width, Offset, Valid ? PreviousWidth : 0,
+                obstacles, expected, next);
+            if (result.Status != 1) return int.MinValue;
+            Offset = result.Offset;
+            PreviousWidth = width;
+            Valid = true;
+            return result.X;
         }
     }
     readonly SnapAnchor anchor = new SnapAnchor(); int baseX;
@@ -267,6 +260,7 @@ partial class Clock
     void ResetSnap()
     {
         anchor.Reset();
+        scanGeneration++;
         lastScan = DateTime.MinValue;
     }
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)] static extern IntPtr SetOwner64(IntPtr h, int index, IntPtr value);
@@ -341,18 +335,16 @@ partial class Clock
             return;
         }
         var notify = FindWindowEx(bar, IntPtr.Zero, "TrayNotifyWnd", null);
-        int right = r.R - (int)((bar == FindWindow("Shell_TrayWnd", null) ? 260 : 100) * uiDpi / 96f);
         bool hasNotify=notify != IntPtr.Zero && GetWindowRect(notify, out n);
-        if (hasNotify)
-            right = n.L;
-        baseX = right - Width - 8;
-        int x = Math.Max(r.L, Math.Min(r.R - Width, right - Width - 8 + shift));
-        int y = r.T + Math.Max(0, (r.B - r.T - Height) / 2);
-        if (y < bounds.Top || y + Height > bounds.Bottom)
+        var frame = TaskbarFrame(bar, r, bounds, hasNotify ? n.L : int.MinValue);
+        if (!frame.Visible)
         {
             Hide();
             return;
         }
+        baseX = frame.Base;
+        int right = frame.Tray, x = frame.X, y = frame.Y;
+        if (!PrepareButtons(bar, Rectangle.FromLTRB(r.L, r.T, r.R, r.B))) return;
         int target;
         // Match the battery safe limit on displays without a notification window.
         int pairRight=hasNotify ? right-4 : Math.Min(right-4,r.R-Math.Max(140,(r.R-r.L)/8));
@@ -369,7 +361,7 @@ partial class Clock
             }
             if (!anchor.Valid)
                 Scan(bar, area);
-            int fit = anchor.Resolve(x, Width, area, blocks);
+            int fit = anchor.ResolveLive(x, Width, area, blocks, fixedBlocks, shellButtons);
             if (fit == int.MinValue)
             {
                 Hide();
@@ -377,7 +369,7 @@ partial class Clock
             }
             x = fit;
         }
-        Location = new Point(x, y);
+        if (Left != x || Top != y) Location = new Point(x, y);
         if (paired)
         {
             SetProp(Handle,TargetKey,(IntPtr)target);
@@ -506,6 +498,3 @@ partial class Clock
         Reflow();
     }
 }
-
-
-

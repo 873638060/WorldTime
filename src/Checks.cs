@@ -5,9 +5,6 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
-using System.Threading.Tasks;
 using Microsoft.Win32;
 partial class Clock
 {
@@ -205,6 +202,10 @@ partial class Clock
     }
     static void RunChecks(string[] args)
     {
+        if (args.Contains("--core-test")) { CheckCore(); return; }
+        if (args.Contains("--snap-test")) { CheckSnap(); return; }
+        if (args.Contains("--probe-taskbar")) { ProbeTaskbar(); return; }
+        if (args.Contains("--probe-ntp")) { ProbeNtp(); return; }
         if (args.Contains("--fluent-preview"))
         {
             FluentPreview();
@@ -236,11 +237,17 @@ partial class Clock
                     c.twelve = false;
                     c.Reflow();
                     int compact = c.Width;
-                    c.offset = 125;
-                    c.lastSync = DateTime.UtcNow;
+                    c.syncState.Complete(c.syncState.Begin().Value, 125 * TimeSpan.TicksPerSecond, DateTime.UtcNow);
                     c.TimeChanged(c, EventArgs.Empty);
-                    if (c.offset != 0 || c.lastSync != DateTime.MinValue || c.nextSync != DateTime.MinValue)
+                    if (c.syncState.OffsetTicks != 0 || c.syncState.Last != DateTime.MinValue || c.syncState.Next != DateTime.MinValue)
                         throw new Exception("Time reset failed");
+                    int pending = c.syncState.Begin().Value;
+                    c.PowerChanged(c, new PowerModeChangedEventArgs(PowerModes.Resume));
+                    c.syncState.Complete(pending, 125 * TimeSpan.TicksPerSecond, DateTime.UtcNow);
+                    if (c.syncState.OffsetTicks != 0 || c.syncState.Next != DateTime.MinValue || c.syncState.Busy)
+                        throw new Exception("Pre-resume NTP response accepted");
+                    if (c.tray.Visible || c.Text == "WorldTime" || !c.cfg.StartsWith(RustCore.Profile + Path.DirectorySeparatorChar))
+                        throw new Exception("Test isolation failed");
                     c.uiDpi = 96;
                     c.Reflow();
                     compact = c.Width;
@@ -340,4 +347,3 @@ partial class Clock
         finally { File.Delete(file); }
     }
 }
-

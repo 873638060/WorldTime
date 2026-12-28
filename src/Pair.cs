@@ -24,6 +24,9 @@ partial class Clock
     string pairScreen;
     int savedLeft;
     bool shiftReleased;
+    readonly System.Diagnostics.Stopwatch retryPair = new System.Diagnostics.Stopwatch();
+    Rectangle rejectedArea;
+    int rejectedWidth;
 
     bool PairMessage(Message m)
     {
@@ -79,6 +82,14 @@ partial class Clock
     // Choose an outer edge of a free interval, never an edge of the other member.
     static bool PairFit(Rectangle area, List<Rectangle> obstacles,int width,int desired,bool tracking,out int left,out bool atLeft, bool? preferredEdge=null)
     {
+        left = 0;
+        atLeft = false;
+        bool found = RustCore.Strict && ReferencePairFit(area, obstacles, width, desired, tracking, out left, out atLeft, preferredEdge);
+        return RustCore.Pair(area, obstacles, width, desired, tracking, preferredEdge, found, ref left, ref atLeft);
+    }
+
+    static bool ReferencePairFit(Rectangle area, List<Rectangle> obstacles,int width,int desired,bool tracking,out int left,out bool atLeft, bool? preferredEdge)
+    {
         int lo=area.Left+WidgetGap, limit=area.Right-width-WidgetGap;
         var sorted=new List<Rectangle>(obstacles);
         sorted.Sort((a,b)=>a.Left.CompareTo(b.Left));
@@ -109,6 +120,13 @@ partial class Clock
         target=0;
         Rectangle b;
         if (testing || !snap || !FindBattery(area,out b)) { LeavePair(); return false; }
+        if (retryPair.IsRunning && !dropping && !dragging && area == rejectedArea &&
+            rejectedWidth == Width + b.Width && retryPair.ElapsedMilliseconds < 3000)
+        {
+            battery = IntPtr.Zero;
+            return false;
+        }
+        retryPair.Reset();
         string screen=Screen.FromHandle(bar).DeviceName;
         bool remember=false;
         if (!joined || pairScreen!=screen)
@@ -123,8 +141,10 @@ partial class Clock
             // The first process may already have snapped away from its saved position.
             bool nearVisible=cx<=b.Right+24 && cx+Width>=b.Left-24;
             bool nearRequested=x<=b.Right+24 && x+Width>=b.Left-24;
-            if (!saved && !nearVisible && !nearRequested) { battery=IntPtr.Zero; return false; }
-            clockFirst=saved ? pref[1]=="clock" : (nearVisible?cx:x)+Width/2<b.Left+b.Width/2;
+            int expected = !nearVisible && !nearRequested ? -1 : (nearVisible?cx:x)+Width/2<b.Left+b.Width/2 ? 1 : 0;
+            int order = saved ? (pref[1]=="clock" ? 1 : 0) : RustCore.Join(cx, x, Width, b, expected);
+            if (order < 0) { battery=IntPtr.Zero; return false; }
+            clockFirst = order == 1;
             dockLeft=saved && pref[2]=="left";
             pairScreen=screen;
             joined=true;
@@ -138,7 +158,14 @@ partial class Clock
         int desired=groupRequest ?? (remember || savedLeft<0 ? area.Right-total-WidgetGap : area.Left+savedLeft);
         if (dragging || (dropping && !fromBattery)) desired=x-(clockFirst?0:b.Width+WidgetGap);
         int start; bool nearLeft;
-        if (!PairFit(area,blocks,total,desired,tracking,out start,out nearLeft,tracking || dropping ? (bool?)null : dockLeft)) { LeavePair(); return false; }
+        if (!PairFit(area,blocks,total,desired,tracking,out start,out nearLeft,tracking || dropping ? (bool?)null : dockLeft))
+        {
+            rejectedArea = area;
+            rejectedWidth = Width + b.Width;
+            retryPair.Restart();
+            LeavePair();
+            return false;
+        }
         if (swap) clockFirst=!clockFirst;
         if (dropping || remember)
         {

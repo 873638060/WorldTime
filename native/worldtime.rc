@@ -1,0 +1,23 @@
+1 ICON "../src/WorldTime.ico"
+1 VERSIONINFO
+FILEVERSION 1,0,0,1
+PRODUCTVERSION 1,0,0,1
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "WorldTime Native"
+      VALUE "FileVersion", "1.0.0-rc1"
+      VALUE "ProductName", "WorldTime"
+      VALUE "ProductVersion", "1.0.0-rc1"
+      VALUE "OriginalFilename", "WorldTime.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

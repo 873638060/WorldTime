@@ -286,14 +286,13 @@ sealed class CityCard : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         AccessibleRole = AccessibleRole.StaticText;
     }
-    internal void UpdateTime(string name, DateTimeOffset t, DateTimeOffset local, bool twelve)
+    internal void UpdateTime(string name, DateTimeOffset t, DateTimeOffset local, bool twelve, int day, bool daytime)
     {
-        sun = t.Hour >= 6 && t.Hour < 18;
+        sun = daytime;
         city = name;
         time = t.ToString(twelve ? "hh:mm tt" : "HH:mm", CultureInfo.GetCultureInfo("zh-CN"));
         var delta = t.Offset - local.Offset;
         offset = "UTC" + (t.Offset.Ticks < 0 ? "−" : "+") + t.Offset.Duration().ToString(@"hh\:mm") + " · " + (delta == TimeSpan.Zero ? "与本地相同" : (delta.Ticks < 0 ? "慢 " : "快 ") + Math.Abs(delta.TotalHours).ToString("0.##") + " 小时");
-        int day = (t.Date - local.Date).Days;
         date = (day == 0 ? "今天" : day == -1 ? "昨天" : day == 1 ? "明天" : t.ToString("MM-dd")) + " · " + t.ToString("MM-dd ddd", CultureInfo.GetCultureInfo("zh-CN"));
         AccessibleName = city + (sun ? " 日间 " : " 夜间 ") + time + " " + date + " " + offset;
         Invalidate();
@@ -501,14 +500,11 @@ sealed class WorldClockFlyout : Form
     {
         wall = DateTime.SpecifyKind(wall, DateTimeKind.Unspecified);
         if (zone.IsInvalidTime(wall))
-            return null;
-        var offset = zone.GetUtcOffset(wall);
-        if (zone.IsAmbiguousTime(wall))
-        {
-            var options = zone.GetAmbiguousTimeOffsets(wall);
-            offset = second ? options.Min() : options.Max();
-        }
-        return new DateTimeOffset(wall, offset);
+            return RustCore.CheckWallTime(wall, new TimeSpan[0], second, null);
+        var options = zone.IsAmbiguousTime(wall) ? zone.GetAmbiguousTimeOffsets(wall) : new[] { zone.GetUtcOffset(wall) };
+        DateTimeOffset? expected = null;
+        if (RustCore.Strict) expected = new DateTimeOffset(wall, second ? options.Min() : options.Max());
+        return RustCore.CheckWallTime(wall, options, second, expected);
     }
     void RefreshTime()
     {
@@ -535,7 +531,11 @@ sealed class WorldClockFlyout : Form
             return;
         rendered = key;
         for (int i = 0; i < Cards.Length; i++)
-            Cards[i].UpdateTime(cities[i].Name, TimeZoneInfo.ConvertTime(instant, cities[i].Zone), local, twelveHour);
+        {
+            int days; bool sun;
+            var cityTime = RustCore.Project(instant, cities[i].Zone, local, out days, out sun);
+            Cards[i].UpdateTime(cities[i].Name, cityTime, local, twelveHour, days, sun);
+        }
     }
     internal void UpdateClocks(DateTimeOffset now, bool twelve, bool syncing, DateTime lastSync)
     {

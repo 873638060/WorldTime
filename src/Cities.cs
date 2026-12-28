@@ -28,10 +28,15 @@ sealed class City
     }
     public static void Validate(City[] rows)
     {
-        if (rows.Count(c => c.Pinned) != 2)
+        int expected = !RustCore.Strict ? 0 : rows.Count(c => c.Pinned) != 2 ? 1 :
+            rows.Select(c => c.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != rows.Length ? 2 : 0;
+        int result = RustCore.CheckCities(rows, expected);
+        if (result == 1)
             throw new ArgumentException("请勾选两座任务栏城市。");
-        if (rows.Select(c => c.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != rows.Length)
+        if (result == 2)
             throw new ArgumentException("城市名称不能重复。");
+        if (result != 0)
+            throw new ArgumentException("城市列表无效，未保存。");
     }
     public static City[] Read(string file)
     {

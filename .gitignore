@@ -1,0 +1,7 @@
+/release-v*/
+/WorldTime-portable-*.zip
+/src/WorldTime.exe
+/previews/
+/artifacts/
+/rust/target/
+/native/target/
